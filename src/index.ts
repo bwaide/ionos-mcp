@@ -131,7 +131,7 @@ class IonosMcpServer {
         },
         {
           name: 'update_dns_zone',
-          description: 'Update a DNS zone with new records',
+          description: 'PATCH /v1/zones/{zoneId}: add or replace records by (name,type). Existing matching records are replaced; non-matching records remain. Note: IONOS treats records created together via "domain connect"/website setup as a bundle — PATCHing any record in that bundle wipes the rest of the bundle. To update or delete a specific existing record by id without touching others, use update_dns_record / delete_dns_record.',
           inputSchema: {
             type: 'object',
             properties: {
@@ -160,7 +160,37 @@ class IonosMcpServer {
             additionalProperties: false,
           },
         },
-        
+        {
+          name: 'update_dns_record',
+          description: 'PUT /v1/zones/{zoneId}/records/{recordId}: surgically update a single record by id without touching others. Use this to change apex A/AAAA, MX, etc. without triggering IONOS bundle-replacement.',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              zoneId: { type: 'string', description: 'ID of the DNS zone' },
+              recordId: { type: 'string', description: 'ID of the DNS record' },
+              content: { type: 'string' },
+              ttl: { type: 'number' },
+              prio: { type: 'number' },
+              disabled: { type: 'boolean' },
+            },
+            required: ['zoneId', 'recordId'],
+            additionalProperties: false,
+          },
+        },
+        {
+          name: 'delete_dns_record',
+          description: 'DELETE /v1/zones/{zoneId}/records/{recordId}: remove a single record by id (e.g. orphan AAAA, stale CNAME).',
+          inputSchema: {
+            type: 'object',
+            properties: {
+              zoneId: { type: 'string', description: 'ID of the DNS zone' },
+              recordId: { type: 'string', description: 'ID of the DNS record' },
+            },
+            required: ['zoneId', 'recordId'],
+            additionalProperties: false,
+          },
+        },
+
         // Domains API Tools
         {
           name: 'list_domains',
@@ -262,7 +292,11 @@ class IonosMcpServer {
             return await this.getDnsZone(request.params.arguments as { zoneId: string });
           case 'update_dns_zone':
             return await this.updateDnsZone(request.params.arguments as { zoneId: string, records: any[] });
-          
+          case 'update_dns_record':
+            return await this.updateDnsRecord(request.params.arguments as { zoneId: string, recordId: string, content?: string, ttl?: number, prio?: number, disabled?: boolean });
+          case 'delete_dns_record':
+            return await this.deleteDnsRecord(request.params.arguments as { zoneId: string, recordId: string });
+
           // Domains API Tools
           case 'list_domains':
             return await this.listDomains();
@@ -287,11 +321,25 @@ class IonosMcpServer {
         }
       } catch (error) {
         if (axios.isAxiosError(error)) {
+          const status = error.response?.status;
+          const data = error.response?.data;
+          let detail: string;
+          if (Array.isArray(data)) {
+            detail = data
+              .map((e: any) => `${e.code ?? 'ERROR'}: ${e.message ?? JSON.stringify(e)}${e.parameters ? ` ${JSON.stringify(e.parameters)}` : ''}`)
+              .join('; ');
+          } else if (data && typeof data === 'object') {
+            detail = (data as any).message ?? JSON.stringify(data);
+          } else if (typeof data === 'string' && data.length > 0) {
+            detail = data;
+          } else {
+            detail = error.message;
+          }
           return {
             content: [
               {
                 type: 'text',
-                text: `IONOS API error: ${error.response?.data?.message || error.message}`,
+                text: `IONOS API error (HTTP ${status ?? '?'}): ${detail}`,
               },
             ],
             isError: true,
@@ -328,14 +376,38 @@ class IonosMcpServer {
   }
 
   private async updateDnsZone(params: { zoneId: string, records: any[] }) {
-    const response = await this.dnsApiClient.patch(`/v1/zones/${params.zoneId}`, {
-      records: params.records,
-    });
+    // IONOS DNS API expects a bare JSON array body, NOT {records: [...]}.
+    const response = await this.dnsApiClient.patch(`/v1/zones/${params.zoneId}`, params.records);
     return {
       content: [
         {
           type: 'text',
-          text: JSON.stringify(response.data, null, 2),
+          text: response.data ? JSON.stringify(response.data, null, 2) : `OK (HTTP ${response.status})`,
+        },
+      ],
+    };
+  }
+
+  private async updateDnsRecord(params: { zoneId: string, recordId: string, content?: string, ttl?: number, prio?: number, disabled?: boolean }) {
+    const { zoneId, recordId, ...body } = params;
+    const response = await this.dnsApiClient.put(`/v1/zones/${zoneId}/records/${recordId}`, body);
+    return {
+      content: [
+        {
+          type: 'text',
+          text: response.data ? JSON.stringify(response.data, null, 2) : `OK (HTTP ${response.status})`,
+        },
+      ],
+    };
+  }
+
+  private async deleteDnsRecord(params: { zoneId: string, recordId: string }) {
+    const response = await this.dnsApiClient.delete(`/v1/zones/${params.zoneId}/records/${params.recordId}`);
+    return {
+      content: [
+        {
+          type: 'text',
+          text: response.data ? JSON.stringify(response.data, null, 2) : `OK (HTTP ${response.status})`,
         },
       ],
     };
